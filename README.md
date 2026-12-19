@@ -73,13 +73,16 @@ because those matches are invented.
 
 ## The data
 
-The real match data is **not included**, because I do not have permission to redistribute it.
-To use your own, fill a SQLite database with the tables in `SCHEMA` (in `predictor.py`) and
-pass it with `--db`:
+The results above come from match data I first pulled from a stats website. I later found
+that its terms do not allow that, so I stopped collecting from it and the data is **not
+included** here.
 
-```bash
-python predictor.py --db my_matches.db event
-```
+`collect.py` is for replacing it with results typed in by hand from match broadcasts:
+
+1. Add each team to `data/teams.csv`, and each map to `data/maps.csv` with a note of where
+   you saw the result. Player stats in `data/players.csv` are optional.
+2. Run `python collect.py`. It checks for typing mistakes, then writes `my.db`.
+3. Run `python predictor.py --db my.db event`.
 
 ## Files
 
@@ -87,6 +90,7 @@ python predictor.py --db my_matches.db event
 |---|---|
 | `predictor.py` | Ratings, features, model, series and event predictions |
 | `compare_models.py` | Tests Elo, logistic regression and neural nets on unseen matches |
+| `collect.py` | Checks hand-typed results in `data/` and turns them into a database |
 | `sample_data.py` | Creates the invented sample data |
 | `test_predictor.py` | Checks the maths, and that no future results leak into predictions |
 

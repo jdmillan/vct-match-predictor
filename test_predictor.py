@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+import grid
 import predictor as p
 from collect import build
 from sample_data import create
@@ -71,6 +72,35 @@ def test_hand_typed_data():
         assert load(good.replace(old, new, 1))[0], f"missed {old} -> {new}"
     assert load(good, stats.replace("p4", "p3"))[0] and load(good, stats[:-15])[0]
     assert load("")[0]
+
+
+def test_grid_results():
+    def player(i, kills, deaths, assists=0, **more):
+        return {"id": str(i), "kills": kills, "deaths": deaths, "killAssistsGiven": assists, **more}
+
+    game = {"sequenceNumber": 1, "finished": True, "map": {"name": "bind"},
+            "teams": [{"id": "8", "score": 1, "players": [player(2, 0, 2, headshots=0, damageDealt=0),
+                                                       player(3, 0, 0, headshots=0, damageDealt=0)]},
+                      {"id": "7", "score": 2, "players": [player(1, 2, 0, headshots=3, damageDealt=300)]}],
+            "segments": [{"type": "round", "teams": [{"players": [player(1, k, 0, firstKill=k > 0)]},
+                                                     {"players": [player(2, 0, k, firstKill=False)]}]} for k in (1, 1, 0)]}
+    state = {"finished": True, "valid": True, "format": "best-of-3", "games": [game],
+             "teams": [{"id": "7", "score": 2}, {"id": "8", "score": 0}]}
+    series = {"id": "5", "startTimeScheduled": "2030-01-01T10:00:00Z",
+              "teams": [{"baseInfo": {"id": "7", "name": "Reds (1)"}}, {"baseInfo": {"id": "8", "name": "Blues"}}]}
+    match, maps = grid.rows(series, state)
+    assert match == (5, "2030-01-01T10:00:00Z", 3, 7, 8, 2, 0)
+    assert maps[0][0] == (1, "Bind", 2, 1)  # rounds follow the match's team order, not the map's
+    stats = {row[0]: row[1:] for row in maps[0][1]}
+    assert set(stats) == {1, 2}  # the substitute who did not play is left out
+    assert stats[1] == (7, None, None, 100, 100, 1, 2, 0, 0, 2, None)
+    assert abs(stats[2][3] - 100 / 3) < 1e-9 and stats[2][5] is None  # no damage: hs unknown
+    db = sqlite3.connect(":memory:")
+    db.executescript(p.SCHEMA)
+    grid.save(db, series, match, maps)
+    assert db.execute("select name from teams order by id").fetchall() == [("Reds",), ("Blues",)]
+    assert p.load_matches(db)[0].a_won == 1
+    assert isinstance(grid.rows(series, {**state, "finished": False}), str)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ from sklearn.preprocessing import StandardScaler
 TIER1_ELO, TIER2_ELO = 1500.0, 1300.0
 ELO_K = 24
 PLAYER_MAPS = 30  # player form = average of their last 30 maps
-STATS = ["rating", "acs", "kast", "adr", "hs", "kd", "assists_per_death", "first_kill_share"]
+STATS = ["rating", "acs", "kast", "adr", "hs", "kd", "assists_per_death", "first_kills_per_round"]
 FEATURES = ["elo", "map_winrate", "form", "head_to_head", "new_players", "tier1"] + STATS
 
 SCHEMA = """
@@ -60,17 +60,18 @@ class Match(NamedTuple):
 
 def load_matches(db):
     """All finished matches, oldest first."""
+    played = db.execute("select id, match_id, map, rounds_a, rounds_b from maps order by match_id, position").fetchall()
+    rounds = {map_id: ra + rb for map_id, _, _, ra, rb in played}
     players = defaultdict(lambda: defaultdict(list))
     for row in db.execute("select map_id, player_id, team_id, rating, acs, kast, adr, hs, "
-                          "kills, deaths, assists, first_kills, first_deaths from player_maps"):
+                          "kills, deaths, assists, first_kills from player_maps"):
         map_id, player, team = row[:3]
-        rating, acs, kast, adr, hs, k, d, a, fk, fd = (np.nan if v is None else v for v in row[3:])
+        rating, acs, kast, adr, hs, k, d, a, fk = (np.nan if v is None else v for v in row[3:])
         # Raw counts grow with the number of rounds, so use ratios.
-        vec = np.array([rating, acs, kast, adr, hs, k / max(d, 1), a / max(d, 1), fk / max(fk + fd, 1)])
+        vec = np.array([rating, acs, kast, adr, hs, k / max(d, 1), a / max(d, 1), fk / rounds[map_id]])
         players[map_id][team].append((player, vec))
     maps = defaultdict(list)
-    for map_id, match_id, name, ra, rb in db.execute(
-            "select id, match_id, map, rounds_a, rounds_b from maps order by match_id, position"):
+    for map_id, match_id, name, ra, rb in played:
         maps[match_id].append(Map(name, int(ra > rb), players[map_id]))
     return [Match(i, bo, a, b, int(sa > sb), maps[i]) for i, bo, a, b, sa, sb in db.execute(
         "select id, best_of, team_a, team_b, score_a, score_b from matches order by date, id")

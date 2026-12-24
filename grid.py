@@ -21,6 +21,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from predictor import SCHEMA
@@ -47,6 +48,10 @@ RESULT = """query($id: ID!) { seriesState(id: $id) { finished valid format teams
 
 # Older results lack these fields, and GRID then refuses the whole query. Version -> field.
 NEWER_FIELDS = {"3.10": "firstKill", "3.29": "... on GamePlayerStateValorant { headshots damageDealt }"}
+
+
+# Other spellings of one player's name, checked by hand against GRID's match line-ups.
+SPELLINGS = {"a4rt": "art", "knightt": "knight"}
 
 
 class GridError(Exception):
@@ -186,6 +191,40 @@ def save(db, series, match, maps):
             db.executemany(f"insert into player_maps values({','.join('?' * 13)})", [(map_id, *p) for p in players])
 
 
+def name_players(db, key):
+    """Look up the name of every player who does not have one yet."""
+    db.execute("create table if not exists players(id integer primary key, name text, person int)")
+    ids = [i for i, in db.execute("select distinct player_id from player_maps except select id from players")]
+    for n in range(0, len(ids), 50):  # 50 players per request, because GRID limits requests
+        wanted = " ".join(f'p{i}: player(id: "{i}") {{ nickname }}' for i in ids[n:n + 50])
+        found = query(CENTRAL, "{ " + wanted + " }", key)
+        with db:  # GRID renames old profiles to "Kai_archived_2026_12_16"
+            db.executemany("insert into players(id, name) values(?,?)", [
+                (int(alias[1:]), re.sub(r"_archived_[\d_]+$", "", p["nickname"]).strip())
+                for alias, p in found.items() if p])
+
+
+def link_players(db):
+    """GRID gives some players several ids. Set person to the lowest id of the same player.
+
+    Two ids are one person if the names match, they share a team and never played the same map."""
+    teams, maps, people = defaultdict(set), defaultdict(set), defaultdict(list)
+    for player, team, map_id in db.execute("select player_id, team_id, map_id from player_maps"):
+        teams[player].add(team)
+        maps[player].add(map_id)
+    with db:
+        for player, name in db.execute("select id, name from players order by id").fetchall():
+            name = re.sub(r"^[A-Z0-9]{2,4} ", "", name).lower().rstrip("1")  # "TS JessieVash1" -> "jessievash"
+            same = people[SPELLINGS.get(name, name)]
+            person = next((p for p in same if teams[p] & teams[player] and not maps[p] & maps[player]), player)
+            if person == player:
+                same.append(player)
+            else:
+                teams[person] |= teams[player]
+                maps[person] |= maps[player]
+            db.execute("update players set person=? where id=?", (person, player))
+
+
 def update(db, key, since=None, limit=None):
     if not db.execute("select 1 from sqlite_master where name='matches'").fetchone():
         db.executescript(SCHEMA + "create table skipped(id integer primary key, reason text);")
@@ -222,7 +261,10 @@ def main():
     args = ap.parse_args()
     db = sqlite3.connect(args.db)
     try:
-        update(db, api_key(), args.since, args.limit)
+        key = api_key()
+        update(db, key, args.since, args.limit)
+        name_players(db, key)
+        link_players(db)
     except KeyboardInterrupt:
         print("\nStopped. Run it again to carry on.")
     except (GridError, OSError, http.client.HTTPException) as e:

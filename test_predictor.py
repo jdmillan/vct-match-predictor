@@ -102,6 +102,33 @@ def test_grid_results():
     assert p.load_matches(db)[0].a_won == 1
     assert isinstance(grid.rows(series, {**state, "finished": False}), str)
 
+    real, asked = grid.query, []
+    profiles = {"p1": {"nickname": "Kai_archived_2026_12_16"}, "p2": None}
+    grid.query = lambda path, text, key: asked.append(text) or {k: v for k, v in profiles.items() if k + ":" in text}
+    try:
+        grid.name_players(db, "key")
+        assert db.execute("select * from players").fetchall() == [(1, "Kai", None)]
+        grid.name_players(db, "key")
+        assert 'id: "1"' in asked[0] and 'id: "1"' not in asked[1]  # known players are not looked up again
+    finally:
+        grid.query = real
+
+
+def test_linking_players():
+    db = sqlite3.connect(":memory:")
+    db.executescript(p.SCHEMA + "create table players(id integer primary key, name text, person int);")
+    for player, name, team, played in ((1, "Kai", 7, 1), (2, "TS Kai1", 7, 2), (3, "kai", 7, 2),
+                                       (4, "Kai", 8, 3), (5, "Knight", 7, 1), (6, "Knightt", 7, 2)):
+        db.execute("insert into players values(?,?,null)", (player, name))
+        db.execute("insert into player_maps(map_id, player_id, team_id) values(?,?,?)", (played, player, team))
+    grid.link_players(db)
+    # 2 is player 1 again. 3 shared a map with 2, and 4 never shared a team, so they are other people.
+    assert dict(db.execute("select id, person from players")) == {1: 1, 2: 1, 3: 3, 4: 4, 5: 5, 6: 5}
+    db.execute("insert into teams values(7,'A',1),(8,'B',1)")
+    db.execute("insert into matches values(1,'2030-01-01',1,7,8,1,0)")
+    db.executemany("insert into maps values(?,1,?,'Bind',13,5)", [(1, 1), (2, 2), (3, 3)])
+    assert [i for i, _ in p.load_matches(db)[0].maps[1].players[7]] == [1, 3, 5]
+
 
 if __name__ == "__main__":
     for name, test in list(globals().items()):

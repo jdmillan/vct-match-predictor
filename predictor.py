@@ -62,6 +62,9 @@ def load_matches(db):
     """All finished matches, oldest first."""
     played = db.execute("select id, match_id, map, rounds_a, rounds_b from maps order by match_id, position").fetchall()
     rounds = {map_id: ra + rb for map_id, _, _, ra, rb in played}
+    # grid.py notes which player ids belong to the same person; other databases have no such table.
+    linked = db.execute("select 1 from sqlite_master where name='players'").fetchone()
+    person = dict(db.execute("select id, person from players")) if linked else {}
     players = defaultdict(lambda: defaultdict(list))
     for row in db.execute("select map_id, player_id, team_id, rating, acs, kast, adr, hs, "
                           "kills, deaths, assists, first_kills from player_maps"):
@@ -69,7 +72,7 @@ def load_matches(db):
         rating, acs, kast, adr, hs, k, d, a, fk = (np.nan if v is None else v for v in row[3:])
         # Raw counts grow with the number of rounds, so use ratios.
         vec = np.array([rating, acs, kast, adr, hs, k / max(d, 1), a / max(d, 1), fk / rounds[map_id]])
-        players[map_id][team].append((player, vec))
+        players[map_id][team].append((person.get(player) or player, vec))
     maps = defaultdict(list)
     for map_id, match_id, name, ra, rb in played:
         maps[match_id].append(Map(name, int(ra > rb), players[map_id]))
